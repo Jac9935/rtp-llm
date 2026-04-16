@@ -39,5 +39,17 @@ void computeFP8ActivationAndQuantize(__nv_fp8_e4m3*       fp8_output,
                                      const int64_t        dim0,
                                      const int64_t        dim1,
                                      cudaStream_t         stream);
+
+// Fused silu_and_mul + per-tensor FP8 quantization.
+// gate_up: [dim0, dim1*2] (first half = gate, second half = up)
+// fp8_output: [dim0, dim1]
+// static_scale: scalar float (quantization scale: fp8 = value / scale)
+template<typename T_IN>
+void computeFP8SiluMulQuantPerTensor(__nv_fp8_e4m3* fp8_output,
+                                     const float*   static_scale,
+                                     const T_IN*    gate_up,
+                                     int64_t        dim0,
+                                     int64_t        dim1,
+                                     cudaStream_t   stream);
 #endif  // ENABLE_FP8
 }  // namespace rtp_llm

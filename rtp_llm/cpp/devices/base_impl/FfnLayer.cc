@@ -123,7 +123,13 @@ FfnLayerOutput DeviceBase::ffnLayer(const FfnLayerParams& params) {
                                         std::nullopt,
                                         act_output,
                                         true,
-                                        params.qscheme});
+                                        params.qscheme,
+                                        params.weights.intermediate_weight2_static_scale_weight
+                                            ? (OptionalConstBufferRef)*(params.weights.intermediate_weight2_static_scale_weight->kernel)
+                                            : std::nullopt,
+                                        params.weights.intermediate_weight2_static_scale_reciprocal_weight
+                                            ? (OptionalConstBufferRef)*(params.weights.intermediate_weight2_static_scale_reciprocal_weight->kernel)
+                                            : std::nullopt});
             } else {
                 printBufferData(*up_output, "gate_up_output buffer");
                 torch::Tensor              gate_up_output_torch_tensor = Buffer2torchTensor(up_output, false);
@@ -160,7 +166,8 @@ FfnLayerOutput DeviceBase::ffnLayer(const FfnLayerParams& params) {
         }
 
         if (params.qscheme != QScheme::NoQuantize && params.qscheme != QScheme::Qfp8PerTokenBlock
-            && params.qscheme != QScheme::Qfp8PerToken) {
+            && params.qscheme != QScheme::Qfp8PerToken
+            && !up_output->isQBuffer()) {
             DataType quant_out_data_type =
                 params.qscheme == QScheme::Qfp8PerTensor || params.qscheme == QScheme::Qfp8PerTokenBlock ?
                     DataType::TYPE_FP8_E4M3 :

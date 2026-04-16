@@ -77,7 +77,41 @@ BufferPtr CudaDevice::activation(const ActivationParams& params) {
                                 "when fuse gate and up, output buffer must not be nullptr");
 
 #ifdef ENABLE_FP8
-        if (params.qscheme == QScheme::Qfp8PerTokenBlock) {
+        if (params.qscheme == QScheme::Qfp8PerTensor
+            && params.static_scale.has_value()
+            && (params.atype == ActivationType::Swiglu || params.atype == ActivationType::Silu)) {
+            // Fused silu_and_mul + per-tensor FP8 quantization (single kernel, no intermediate buffer)
+            auto m = params.output_buffer->shape()[0];
+            auto n = params.output_buffer->shape()[1];
+            auto act_output = allocateBuffer(
+                {DataType::TYPE_FP8_E4M3, {m, n}, AllocationType::DEVICE}, {"fused_silu_fp8"});
+            auto scale_buf = BufferPtr(new Buffer(
+                params.static_scale.value().get().where(),
+                params.static_scale.value().get().type(),
+                params.static_scale.value().get().shape(),
+                params.static_scale.value().get().data()));
+            auto scale_recip_buf = params.static_scale_reciprocal.has_value()
+                ? BufferPtr(new Buffer(
+                    params.static_scale_reciprocal.value().get().where(),
+                    params.static_scale_reciprocal.value().get().type(),
+                    params.static_scale_reciprocal.value().get().shape(),
+                    params.static_scale_reciprocal.value().get().data()))
+                : BufferPtr(new Buffer(MemoryType::MEMORY_GPU, DataType::TYPE_INVALID, {0}, nullptr));
+            if (params.states->type() == DataType::TYPE_FP16) {
+                rtp_llm::computeFP8SiluMulQuantPerTensor<half>(
+                    act_output->data<__nv_fp8_e4m3>(),
+                    params.static_scale.value().get().data<float>(),
+                    params.states->data<half>(), m, n, stream_);
+            } else {
+                rtp_llm::computeFP8SiluMulQuantPerTensor<__nv_bfloat16>(
+                    act_output->data<__nv_fp8_e4m3>(),
+                    params.static_scale.value().get().data<float>(),
+                    params.states->data<__nv_bfloat16>(), m, n, stream_);
+            }
+            check_cuda_error();
+            auto zeros = BufferPtr(new Buffer(MemoryType::MEMORY_GPU, DataType::TYPE_INVALID, {0}, nullptr));
+            return BufferPtr(new QBuffer(std::move(act_output), std::move(scale_recip_buf), std::move(zeros)));
+        } else if (params.qscheme == QScheme::Qfp8PerTokenBlock) {
             auto padded_shape_m = (params.output_buffer->shape()[0] + 63) / 64 * 64;
             auto act_output     = allocateBuffer(
                 {DataType::TYPE_FP8_E4M3, {padded_shape_m, params.output_buffer->shape()[1]}, AllocationType::DEVICE});

@@ -1009,6 +1009,8 @@ struct ActivationParams {
     BufferPtr                    output_buffer = nullptr;
     bool                         fuse_gate_up  = false;
     QScheme                      qscheme       = QScheme::NoQuantize;
+    OptionalConstBufferRef       static_scale  = std::nullopt;
+    OptionalConstBufferRef       static_scale_reciprocal = std::nullopt;
 
     ActivationParams(ActivationType               atype,
                      BufferPtr                    states,
@@ -1018,7 +1020,9 @@ struct ActivationParams {
                      const OptionalConstBufferRef act_scale,
                      BufferPtr                    output_buffer = nullptr,
                      bool                         fuse_gate_up  = false,
-                     QScheme                      qscheme       = QScheme::NoQuantize):
+                     QScheme                      qscheme       = QScheme::NoQuantize,
+                     OptionalConstBufferRef       static_scale  = std::nullopt,
+                     OptionalConstBufferRef       static_scale_reciprocal = std::nullopt):
         atype(atype),
         states(states),
         bias(bias),
@@ -1027,7 +1031,9 @@ struct ActivationParams {
         act_scale(act_scale),
         output_buffer(output_buffer),
         fuse_gate_up(fuse_gate_up),
-        qscheme(qscheme) {}
+        qscheme(qscheme),
+        static_scale(static_scale),
+        static_scale_reciprocal(static_scale_reciprocal) {}
 
     ActivationParams(ActivationType atype, BufferPtr states):
         atype(atype),

@@ -597,6 +597,93 @@ void per_token_quant_fp8(at::Tensor input, at::Tensor output_q, at::Tensor outpu
     });
 }
 
+// ---------------------------------------------------------------------------
+// Fused silu_and_mul + per-tensor FP8 quantization kernel
+// gate_up layout: [dim0, dim1*2] where [:, :dim1] = gate, [:, dim1:] = up
+// output: [dim0, dim1] fp8_e4m3
+// ---------------------------------------------------------------------------
+template<typename T_IN, int kVecSize = 16>
+__global__ void siluMulQuantPerTensorKernel(
+    __nv_fp8_e4m3* __restrict__ output,
+    const float*   __restrict__ static_scale,
+    const T_IN*    __restrict__ gate_up,
+    const int64_t  dim0,
+    const int64_t  dim1)
+{
+    const int64_t total    = dim0 * dim1;
+    const float   scale_inv = 1.0f / fmaxf(1e-9f, *static_scale);
+    const int     gid       = blockIdx.x * blockDim.x + threadIdx.x;
+    const int     grid_size = blockDim.x * gridDim.x;
+
+    using vec_t = rtp_llm::vec_t<T_IN, kVecSize>;
+    const int64_t num_vec_elems = total / kVecSize;
+
+    for (int64_t i = gid; i < num_vec_elems; i += grid_size) {
+        const int64_t base_idx = i * kVecSize;
+        const int64_t row      = base_idx / dim1;
+        const int64_t col      = base_idx % dim1;
+        const int64_t gate_off = row * dim1 * 2 + col;       // gate half
+        const int64_t up_off   = row * dim1 * 2 + col + dim1; // up half
+
+        vec_t gate_vec, up_vec;
+        gate_vec.cast_load(gate_up + gate_off);
+        up_vec.cast_load(gate_up + up_off);
+
+        __nv_fp8_e4m3 out_arr[kVecSize];
+#pragma unroll
+        for (int j = 0; j < kVecSize; ++j) {
+            float g   = static_cast<float>(gate_vec[j]);
+            float u   = static_cast<float>(up_vec[j]);
+            float act = (g / (1.0f + __expf(-g))) * u;  // silu(g) * u
+            float val = fmaxf(fminf(act * scale_inv,
+                                    tensorrt_llm::common::FP8_E4M3_MAX),
+                              -tensorrt_llm::common::FP8_E4M3_MAX);
+            out_arr[j] = static_cast<__nv_fp8_e4m3>(val);
+        }
+        *(uint4*)(output + base_idx) = *(uint4*)out_arr;
+    }
+
+    // Handle remaining elements
+    const int64_t remaining_start = num_vec_elems * kVecSize;
+    for (int64_t idx = remaining_start + gid; idx < total; idx += grid_size) {
+        const int64_t row = idx / dim1;
+        const int64_t col = idx % dim1;
+        float g   = static_cast<float>(gate_up[row * dim1 * 2 + col]);
+        float u   = static_cast<float>(gate_up[row * dim1 * 2 + col + dim1]);
+        float act = (g / (1.0f + __expf(-g))) * u;
+        float val = fmaxf(fminf(act * scale_inv,
+                                tensorrt_llm::common::FP8_E4M3_MAX),
+                          -tensorrt_llm::common::FP8_E4M3_MAX);
+        output[idx] = static_cast<__nv_fp8_e4m3>(val);
+    }
+}
+
+template<typename T_IN>
+void computeFP8SiluMulQuantPerTensor(__nv_fp8_e4m3* fp8_output,
+                                     const float*   static_scale,
+                                     const T_IN*    gate_up,
+                                     int64_t        dim0,
+                                     int64_t        dim1,
+                                     cudaStream_t   stream) {
+    const int block = CTA_SIZE;
+    const int grid  = std::min((int)((dim0 * dim1 + block - 1) / block), 1024);
+    if (dim1 % 16 == 0) {
+        siluMulQuantPerTensorKernel<T_IN, 16><<<grid, block, 0, stream>>>(
+            fp8_output, static_scale, gate_up, dim0, dim1);
+    } else {
+        siluMulQuantPerTensorKernel<T_IN, 8><<<grid, block, 0, stream>>>(
+            fp8_output, static_scale, gate_up, dim0, dim1);
+    }
+    check_cuda_error();
+}
+
+template void computeFP8SiluMulQuantPerTensor<half>(
+    __nv_fp8_e4m3*, const float*, const half*, int64_t, int64_t, cudaStream_t);
+#ifdef ENABLE_BF16
+template void computeFP8SiluMulQuantPerTensor<__nv_bfloat16>(
+    __nv_fp8_e4m3*, const float*, const __nv_bfloat16*, int64_t, int64_t, cudaStream_t);
+#endif
+
 #endif  // ENABLE_FP8
 
 }  // namespace rtp_llm
